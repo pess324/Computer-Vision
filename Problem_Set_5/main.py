@@ -1,0 +1,256 @@
+import torch
+import torch.nn as nn
+import argparse
+import torchvision
+import torchvision.transforms as transforms
+from torch.utils.data import DataLoader
+import torch.optim as optim
+import argparse
+import time
+import os
+from torch.utils.tensorboard import SummaryWriter
+
+PATH = './aaa'
+device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
+loss_function = nn.CrossEntropyLoss()
+
+
+class LinearClassifier(nn.Module):
+    # define a linear classifier
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        # inchannels: dimenshion of input data. For example, a RGB image [3x32x32] is converted to vector [3 * 32 * 32], so dimenshion=3072
+        # out_channels: number of categories. For CIFAR-10, it's 10
+        self.linear = nn.Linear(in_channels, out_channels)
+
+    def forward(self, x: torch.Tensor):
+        return self.linear(x)
+
+
+class FCNN(nn.Module):
+    # def a full-connected neural network classifier
+    def __init__(self, in_channels: int, hidden_channels: int, out_channels: int):
+        super().__init__()
+        # inchannels: dimenshion of input data. For example, a RGB image [3x32x32] is converted to vector [3 * 32 * 32], so dimenshion=3072
+        # hidden_channels
+        # out_channels: number of categories. For CIFAR-10, it's 10
+
+        # full connected layer
+        # activation function
+        # full connected layer
+        # ......
+        self.relu = nn.ReLU()
+        self.fc1 = nn.Linear(in_channels, hidden_channels)
+        self.fc2 = nn.Linear(hidden_channels, out_channels)
+
+    def forward(self, x: torch.Tensor):
+        x = self.fc1(x)
+        x = self.relu(x)
+        x = self.fc2(x)
+        return x
+
+class CNN(nn.Module):
+    def __init__(self,num_classes=10):
+        super().__init__()
+        self.block1 = nn.Sequential(
+            nn.Conv2d(3, 32, kernel_size=3, padding=1),
+            nn.BatchNorm2d(32),
+            nn.ReLU(),
+            nn.MaxPool2d(2, 2)
+        )
+
+        # 第二个卷积块
+        self.block2 = nn.Sequential(
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(),
+            nn.MaxPool2d(2, 2)
+        )
+
+        self.classifier = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(64 * 8 * 8, 256),
+            nn.ReLU(),
+            nn.Dropout(0.4),
+            nn.Linear(256, num_classes)
+        )
+
+    def forward(self, x):
+        x = self.block1(x)
+        x = self.block2(x)
+        x = self.classifier(x)
+        return x
+
+def train(model, loss_function, optimizer, scheduler, args):
+    '''
+    Model training function
+    input:
+        model: linear classifier or full-connected neural network classifier
+        loss_function: Cross-entropy loss
+        optimizer: Adamw or SGD
+        scheduler: step or cosine
+        args: configuration
+    '''
+    # create dataset
+    model.to(device)
+    batch_size = 4
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+    ])
+    train_dataset = torchvision.datasets.CIFAR10(
+        root='./data', train=True, download=True, transform=transform
+    )
+
+    # create dataloader
+    train_loader = DataLoader(
+        train_dataset, batch_size=batch_size, shuffle=True, num_workers=2
+    )
+
+    # for-loop
+    epoch_count = 10
+    running_loss = 0.0
+
+    current_time = time.strftime('%Y-%m-%d_%H-%M-%S', time.localtime())
+    log_dir = f'./log/{current_time}'
+    writer = SummaryWriter(log_dir)
+
+    for epoch in range(epoch_count):
+        # train
+        epoch_loss=0
+        for i, data in enumerate(train_loader, 0):
+            # get the inputs; data is a list of [inputs, labels]
+            inputs, labels = data[0].to(device), data[1].to(device)
+            #inputs = nn.Flatten()(inputs)
+            # zero the parameter gradients
+            optimizer.zero_grad()
+            # forward
+            outputs = model(inputs)
+            # loss backward
+            loss = loss_function(outputs, labels)
+            loss.backward()
+            # optimize
+            optimizer.step()
+            running_loss += loss.item()
+            epoch_loss+=loss.item()
+            if i % 2000 == 1999:  # print every 2000 mini-batches
+                print(f'[{epoch + 1}, {i + 1:5d}] loss: {running_loss / 2000:.3f}')
+                running_loss = 0.0
+        # adjust learning rate
+        scheduler.step()
+        # test
+        correct = 0
+        total = 0
+        model.eval()
+        with torch.no_grad():
+            # forward
+            for data in train_loader:
+                images, labels = data[0].to(device), data[1].to(device)
+                #images = nn.Flatten()(images)
+                outputs = model(images)
+                _, predicted = torch.max(outputs, 1)
+                total += labels.size(0)
+                correct += (predicted == labels).sum().item()
+        print(f'Accuracy of the network on the 10000 train images: {100 * correct // total} %')
+        model.train()
+        average_loss = epoch_loss / len(train_loader)
+        accuracy = 100 * correct / total
+        writer.add_scalar('Loss/train', average_loss, epoch)
+        writer.add_scalar('Accuracy/train', accuracy, epoch)
+    writer.flush()
+    writer.close()
+
+    # save checkpoint (Tutorial: https://pytorch.org/tutorials/recipes/recipes/saving_and_loading_a_general_checkpoint.html)
+    torch.save(
+        {
+            'model_state_dict': model.state_dict(),
+            'optimizer_state_dict': optimizer.state_dict(),
+            'scheduler_state_dict': scheduler.state_dict()
+        }, PATH)
+
+
+def test(model, loss_function, args):
+    '''
+    input:
+        model: linear classifier or full-connected neural network classifier
+        loss_function: Cross-entropy loss
+    '''
+    # load checkpoint (Tutorial: https://pytorch.org/tutorials/recipes/recipes/saving_and_loading_a_general_checkpoint.html)
+    model.to(device)
+    checkpoint = torch.load(PATH)
+    model.load_state_dict(checkpoint['model_state_dict'])
+    # create testing dataset
+    transform = transforms.Compose(
+        [transforms.ToTensor(),
+         transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
+    batch_size = 4
+    test_dataset = torchvision.datasets.CIFAR10(root='./data', train=False, download=True, transform=transform)
+    # create dataloader
+    test_loader = DataLoader(
+        test_dataset, batch_size=batch_size, shuffle=True, num_workers=2
+    )
+    # test
+    correct = 0
+    total = 0
+    with torch.no_grad():
+        # forward
+        for data in test_loader:
+            images, labels = data[0].to(device), data[1].to(device)
+            #images = nn.Flatten()(images)
+            outputs = model(images)
+            _, predicted = torch.max(outputs, 1)
+            total += labels.size(0)
+            correct += (predicted == labels).sum().item()
+    print(f'Accuracy of the network on the 10000 test images: {100 * correct // total} %')
+        # calculate accuracy
+
+
+if __name__ == '__main__':
+
+    parser = argparse.ArgumentParser(description='The configs')
+
+    parser.add_argument('--run', type=str, default='test')
+    parser.add_argument('--model', type=str, default='cnn')
+    parser.add_argument('--optimizer', type=str, default='sgd')
+    parser.add_argument('--scheduler', type=str, default='cosine')
+    args = parser.parse_args()
+
+    # create model
+    if args.model == 'linear':
+        model = LinearClassifier(3 * 32 * 32, 10)
+    elif args.model == 'fcnn':
+        model = FCNN(3 * 32 * 32, 1024, 10)
+    elif args.model == 'cnn':
+        model = CNN(num_classes=10)
+    else:
+        raise AssertionError
+
+    # create optimizer
+    if args.optimizer == 'adamw':
+        # create Adamw optimizer
+        optimizer = optim.AdamW(model.parameters(), lr=0.001, weight_decay=0.01)
+    elif args.optimizer == 'sgd':
+        # create SGD optimizer
+        optimizer = optim.SGD(model.parameters(), lr=0.001, momentum=0.9, weight_decay=0.01)
+    else:
+        raise AssertionError
+
+    # create scheduler
+    if args.scheduler == 'step':
+        # create torch.optim.lr_scheduler.StepLR scheduler
+        scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=50, gamma=0.1)
+    elif args.scheduler == 'cosine':
+        # create torch.optim.lr_scheduler.CosineAnnealingLR scheduler
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=10)
+    else:
+        raise AssertionError
+
+    if args.run == 'train':
+        train(model, loss_function, optimizer, scheduler, args)
+    elif args.run == 'test':
+        test(model, loss_function, args)
+    else:
+        raise AssertionError
+# You need to implement training and testing function that can choose model, optimizer, scheduler and so on by command, such as:
+# python main.py --run=train --model=fcnn --optimizer=adamw --scheduler=step
+
